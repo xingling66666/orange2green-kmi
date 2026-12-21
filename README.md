@@ -19,7 +19,6 @@ The `build-kmi.yml` workflow builds one `.ko` per KMI target:
 - `android15-6.6`
 - `android16-6.6`
 - `android16-6.12`
-- `android17-6.12`
 - `android17-6.18`
 
 For a device whose `uname -r` is `6.1.157-android14-11-...`, use the

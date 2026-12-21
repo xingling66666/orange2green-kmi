@@ -42,7 +42,6 @@ jobs:
           - android15-6.6
           - android16-6.6
           - android16-6.12
-          - android17-6.12
           - android17-6.18
     steps:
       - name: Checkout
