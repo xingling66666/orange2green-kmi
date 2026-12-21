@@ -57,7 +57,7 @@ static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 	kbuf = kmalloc((size_t)ret, GFP_ATOMIC);
 	if (!kbuf)
 		return 0;
-	if (copy_from_user_nofault(kbuf, ctx->buf, (size_t)ret))
+	if (copy_from_user(kbuf, ctx->buf, (size_t)ret))
 		goto out;
 
 	out = 0;
@@ -73,7 +73,7 @@ static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		}
 	}
 
-	if (changed && copy_to_user_nofault(ctx->buf, kbuf, out) == 0)
+	if (changed && copy_to_user(ctx->buf, kbuf, out) == 0)
 		regs->regs[0] = (unsigned long)out;
 
 out:
