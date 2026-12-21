@@ -22,7 +22,17 @@
 #define REPLACE_TO   "green"
 #define REPLACE_FROM_LEN 6
 #define REPLACE_TO_LEN   5
-#define MAX_INSPECT      (1U << 20)
+#define MAX_INSPECT      (64U << 10)
+
+/*
+ * The Android device has thousands of vfs_read calls from every process.
+ * Only touch reads from the target app (comm substring). Empty = all tasks.
+ * Default matches "com.chunqiunativecheck" (comm is truncated to 15 chars:
+ * "com.chunqiunati"). Override with: insmod ... target_comm=<substr>
+ */
+static char *target_comm = "chunqiu";
+module_param(target_comm, charp, 0644);
+MODULE_PARM_DESC(target_comm, "Only rewrite reads from tasks whose comm contains this string");
 
 struct read_ctx {
 	char __user *buf;
@@ -30,6 +40,35 @@ struct read_ctx {
 };
 
 static struct kretprobe orange2green_krp;
+
+/*
+ * copy_from_user()/copy_to_user() call might_sleep(), which is not allowed
+ * from a kretprobe handler (preempt disabled). Use the raw uaccess helpers
+ * with pagefault_disable() instead -- this never sleeps and never faults.
+ */
+static unsigned long orange2green_copy_from_user(void *to,
+						 const void __user *from,
+						 unsigned long n)
+{
+	unsigned long ret;
+
+	pagefault_disable();
+	ret = raw_copy_from_user(to, from, n);
+	pagefault_enable();
+	return ret;
+}
+
+static unsigned long orange2green_copy_to_user(void __user *to,
+					       const void *from,
+					       unsigned long n)
+{
+	unsigned long ret;
+
+	pagefault_disable();
+	ret = raw_copy_to_user(to, from, n);
+	pagefault_enable();
+	return ret;
+}
 
 static int orange2green_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
 {
@@ -53,11 +92,13 @@ static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		return 0;
 	if (!current->mm)
 		return 0;
+	if (target_comm[0] != '\0' && strstr(current->comm, target_comm) == NULL)
+		return 0;
 
 	kbuf = kmalloc((size_t)ret, GFP_ATOMIC);
 	if (!kbuf)
 		return 0;
-	if (copy_from_user(kbuf, ctx->buf, (size_t)ret))
+	if (orange2green_copy_from_user(kbuf, ctx->buf, (size_t)ret))
 		goto out;
 
 	out = 0;
@@ -73,7 +114,7 @@ static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		}
 	}
 
-	if (changed && copy_to_user(ctx->buf, kbuf, out) == 0)
+	if (changed && orange2green_copy_to_user(ctx->buf, kbuf, out) == 0)
 		regs->regs[0] = (unsigned long)out;
 
 out:
