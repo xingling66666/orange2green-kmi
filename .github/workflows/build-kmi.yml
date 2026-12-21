@@ -1,0 +1,94 @@
+name: Build orange2green LKM (multi-KMI)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'module/**'
+      - '.github/workflows/build-kmi.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  upload-module:
+    name: Upload module source
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Upload module source
+        uses: actions/upload-artifact@v7
+        with:
+          name: orange2green-src
+          path: module/orange2green
+          if-no-files-found: error
+
+  build-module:
+    name: Build ${{ matrix.tag }}
+    needs: upload-module
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        tag:
+          - android13-5.15
+          - android14-5.15
+          - android14-6.1
+          - android15-6.1
+          - android15-6.6
+          - android16-6.6
+          - android16-6.12
+          - android17-6.12
+          - android17-6.18
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build module with Droid DDK
+        uses: feicong/android-kernel-build-action@v2
+        with:
+          tag: ${{ matrix.tag }}
+          arch: aarch64
+          module-path: orange2green-src
+          module-name: orange2green
+          registry: ghcr
+
+      - name: Show built module
+        run: |
+          ls -lh output
+          file output/${{ matrix.tag }}_orange2green.ko
+
+      - name: Upload named artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: orange2green-${{ matrix.tag }}
+          path: output/${{ matrix.tag }}_orange2green.ko
+          if-no-files-found: error
+
+  collect:
+    name: Collect all KMI modules
+    needs: build-module
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all build outputs
+        uses: actions/download-artifact@v8
+        with:
+          path: collected
+          pattern: Image-*-aarch64
+          merge-multiple: true
+
+      - name: List and checksum
+        run: |
+          ls -lh collected
+          sha256sum collected/*.ko | tee collected/SHA256SUMS
+
+      - name: Upload combined artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: orange2green-kmi-all
+          path: collected
+          if-no-files-found: error
