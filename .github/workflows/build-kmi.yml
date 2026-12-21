@@ -1,4 +1,4 @@
-name: Build orange2green LKM (multi-KMI)
+name: Build orange2green LKM (multi-KMI, KCFI)
 
 on:
   workflow_dispatch:
@@ -12,72 +12,90 @@ permissions:
   contents: read
 
 jobs:
-  upload-module:
-    name: Upload module source
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Upload module source
-        uses: actions/upload-artifact@v7
-        with:
-          name: orange2green-src
-          path: module/orange2green
-          if-no-files-found: error
-
-  build-module:
-    name: Build ${{ matrix.tag }}
-    needs: upload-module
+  build:
+    name: Build ${{ matrix.kmi }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix:
-        tag:
-          - android13-5.15
-          - android14-5.15
-          - android14-6.1
-          - android15-6.1
-          - android15-6.6
-          - android16-6.6
-          - android16-6.12
-          - android17-6.18
+        include:
+          - kmi: android13-5.15
+            image: android13-5.15
+          - kmi: android14-5.15
+            image: android14-5.15
+          - kmi: android14-6.1
+            image: android14-6.1
+          - kmi: android15-6.1
+            image: android14-6.1
+          - kmi: android15-6.6
+            image: android15-6.6
+          - kmi: android16-6.6
+            image: android15-6.6
+          - kmi: android16-6.12
+            image: android16-6.12
+          - kmi: android17-6.18
+            image: android17-6.18
+    # Ylarod's ddk-min images ship the same clang and GKI config as the real
+    # devices (clang-r487747c for android14-6.1, CFI_CLANG=y, LTO_NONE=y).
+    # The previous feicong/droid-ddk image built 6.1 with NDK r25c (clang 14),
+    # which does not support -fsanitize=kcfi; CONFIG_CFI_CLANG was therefore
+    # silently dropped and the resulting .ko had no KCFI metadata, causing a
+    # CFI failure + panic (panic_on_oops=1) on the phone.
+    container:
+      image: ghcr.io/ylarod/ddk-min:${{ matrix.image }}-20260828
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Build module with Droid DDK
-        uses: feicong/android-kernel-build-action@v2
-        with:
-          tag: ${{ matrix.tag }}
-          arch: aarch64
-          module-path: orange2green-src
-          module-name: orange2green
-          registry: ghcr
-
-      - name: Show built module
+      - name: Build orange2green.ko
         run: |
-          ls -lh output
-          file output/${{ matrix.tag }}_orange2green.ko
+          set -euxo pipefail
+          KDIR="/opt/ddk/kdir/${{ matrix.image }}"
+          make -C "$KDIR" M="$GITHUB_WORKSPACE/module/orange2green" modules -j"$(nproc)"
+          mkdir -p out
+          cp module/orange2green/orange2green.ko "out/${{ matrix.kmi }}_orange2green.ko"
+
+      - name: Verify KCFI metadata and compiler
+        run: |
+          set -euo pipefail
+          KO="out/${{ matrix.kmi }}_orange2green.ko"
+          CC_BIN="${CLANG_PATH:-/opt/ddk/clang/clang-r487747c/bin}"
+          echo "=== compiler"
+          "$CC_BIN/llvm-readelf" -p .comment "$KO"
+          echo "=== KCFI indirect-call check sites (brk #0x8221)"
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'brk[[:space:]]*#0x8221'
+          echo "=== KCFI typeid words before functions"
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'ldur[[:space:]]*w16, \[x1, #-0x4\]'
+          # Every module function that can be called indirectly must carry a
+          # KCFI typeid and the caller must emit the check. If the toolchain
+          # silently disabled CFI, these counts are 0 and the module panics.
+          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -q 'brk[[:space:]]*#0x8221'; then
+            echo "ERROR: module has no KCFI checks (CFI was disabled during build)" >&2
+            exit 1
+          fi
+          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -q 'ldur[[:space:]]*w16, \[x1, #-0x4\]'; then
+            echo "ERROR: module has no KCFI call-site check (wrong clang or no -fsanitize=kcfi)" >&2
+            exit 1
+          fi
 
       - name: Upload named artifact
         uses: actions/upload-artifact@v7
         with:
-          name: orange2green-${{ matrix.tag }}
-          path: output/${{ matrix.tag }}_orange2green.ko
+          name: orange2green-${{ matrix.kmi }}
+          path: out/${{ matrix.kmi }}_orange2green.ko
           if-no-files-found: error
 
   collect:
     name: Collect all KMI modules
-    needs: build-module
+    needs: build
     runs-on: ubuntu-24.04
     steps:
       - name: Download all build outputs
         uses: actions/download-artifact@v8
         with:
           path: collected
-          pattern: Image-*-aarch64
+          pattern: orange2green-*
           merge-multiple: true
 
       - name: List and checksum
