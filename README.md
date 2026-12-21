@@ -1,37 +1,81 @@
-# orange2green LKM — multi-KMI GitHub Actions build
+# orange2green
 
-`orange2green` is a Linux kernel module that hooks `vfs_read` with a kretprobe
-and rewrites the literal `orange` to `green` in the userspace buffer returned
-by `read(2)`.
+把 Android `verified_boot_state: orange` 改成 `green` 的内核模块（LKM）+ Magisk / KernelSU 模块。
 
-This repo uses GitHub Actions to build the module against multiple Android GKI
-KMI targets with [`feicong/android-kernel-build-action@v2`](https://github.com/feicong/android-kernel-build-action)
-(Droid DDK).
+`orange2green` 用 `kretprobe` 挂到内核的 `vfs_read`：`read(2)` 返回前检查用户缓冲区，遇到字面量 `orange` 就地改成 `green`（6 字节 → 5 字节，并同步修正返回值）。只改这一次 `read()` 返回的数据，不改磁盘上的文件，也不改文件内容。
 
-## KMI targets
+## 特性
 
-The `build-kmi.yml` workflow builds one `.ko` per KMI target:
+- 从内核 VFS 层拦截读取（`vfs_read` kretprobe），不依赖 Java 层 hook
+- 只作用于目标进程：`target_comm` 默认 `chunqiu`（匹配 `com.chunqiunativecheck` 的 comm），其它进程的 read 直接跳过
+- kretprobe handler 里用 `pagefault_disable() + raw_copy_from_user/raw_copy_to_user`，不睡眠、不缺页
+- 多 KMI：GitHub Actions 一次构建 8 个 GKI KMI 的 `.ko`
+- 附带 Magisk / KernelSU 模块：开机自动按 `uname -r` 选 KMI 并 `insmod`
 
-- `android13-5.15`
-- `android14-5.15`
-- `android14-6.1`
-- `android15-6.1`
-- `android15-6.6`
-- `android16-6.6`
-- `android16-6.12`
-- `android17-6.18`
+## 安装（Magisk / KernelSU）
 
-For a device whose `uname -r` is `6.1.157-android14-11-...`, use the
-`android14-6.1` output (`Image-android14-6.1-aarch64` → `android14-6.1_orange2green.ko`).
+1. 到 [Releases](https://github.com/xingling66666/orange2green-kmi/releases/latest) 下载 `orange2green-magisk-v1.2.0.zip`
+2. Magisk app → 模块 → 从本地安装 → 选这个 zip → 重启（KernelSU 的模块管理同样可用）
+   或：`su -c 'magisk --install-module /sdcard/orange2green-magisk-v1.2.0.zip'`
+3. 重启后确认：
 
-All outputs are also collected in `orange2green-kmi-all` with `SHA256SUMS`.
+```sh
+su -c 'grep orange2green /proc/modules'
+su -c 'tail -5 /data/adb/orange2green.log'
+```
 
-## Module source
+日志：`/data/adb/orange2green.log`（记录 `kver=... candidates=... insmod ... rc=...`）。
 
-- `module/orange2green/orange2green.c` — LKM source
-- `module/orange2green/Makefile` — Kbuild entry (`obj-m += orange2green.o`)
+### 手动 insmod
 
-## Manual local test (QEMU, Ubuntu 7.3.0-15-generic)
+不用 Magisk 时，直接加载对应 KMI 的 `.ko`：
 
-The original QEMU test lives in `dsd/orange2green-lkm` on the workstation; the
-module itself is identical.
+```sh
+insmod android14-6.1_orange2green.ko target_comm=chunqiu
+```
+
+例如 `uname -r` 为 `6.1.157-android14-11-g14047afecd8b-ab16012876` 的设备用 `android14-6.1_orange2green.ko`。
+
+### KMI 对照
+
+| uname -r | 用哪个 KMI |
+|---|---|
+| `5.15.*android13*` | `android13-5.15` |
+| `5.15.*` | `android14-5.15` |
+| `6.1.*` | `android14-6.1`（也带 `android15-6.1` 兜底） |
+| `6.6.*` | `android15-6.6` / `android16-6.6` |
+| `6.12.*` | `android16-6.12` |
+| `6.18.*` | `android17-6.18` |
+
+### 模块参数
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `target_comm` | `chunqiu` | 只处理 comm 包含该字符串的进程的 read；设为空（`target_comm=`）则对所有进程生效（不安全，会改到系统里其他 `orange` 文本） |
+
+## 仓库结构
+
+```
+module/orange2green/
+├── orange2green.c        # LKM 源码
+└── Makefile              # Kbuild：obj-m += orange2green.o
+.github/workflows/build-kmi.yml   # GitHub Actions：8 个 KMI 矩阵构建
+```
+
+## 构建
+
+`.github/workflows/build-kmi.yml` 用
+[feicong/android-kernel-build-action@v2](https://github.com/feicong/android-kernel-build-action)
+（Droid DDK）为 8 个 KMI 各构建一个 `.ko`：
+
+`android13-5.15`、`android14-5.15`、`android14-6.1`、`android15-6.1`、`android15-6.6`、`android16-6.6`、`android16-6.12`、`android17-6.18`
+
+产物：`Image-<KMI>-aarch64`（内含 `<KMI>_orange2green.ko`），汇总在 `orange2green-kmi-all`（带 `SHA256SUMS`）。
+
+本地测试用的 QEMU 环境：Ubuntu 7.3.0-15-generic arm64，`insmod` 前后 `/reader /state.txt` 分别读到 `verified_boot_state: orange` → `verified_boot_state: green`，结果为 `TEST-PASS`。
+
+## 限制
+
+- 只拦截走 `vfs_read` 的读取（`read(2)` / `pread(2)`）；`mmap` 或走 `splice/sendfile` 的读取不经过这里
+- `target_comm` 要能匹配到做检查的进程的 comm（Android 上 comm 最多 15 字符，`com.chunqiunativecheck` 截成 `com.chunqiunati`，含 `chunqiu`）
+- 仅用于学习研究和自己设备的测试
