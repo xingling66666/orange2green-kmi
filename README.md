@@ -14,9 +14,9 @@
 
 ## 安装（Magisk / KernelSU）
 
-1. 到 [Releases](https://github.com/xingling66666/orange2green-kmi/releases/latest) 下载 `orange2green-magisk-v1.3.0.zip`
+1. 到 [Releases](https://github.com/xingling66666/orange2green-kmi/releases/latest) 下载 `orange2green-magisk-v1.4.0.zip`
 2. Magisk app → 模块 → 从本地安装 → 选这个 zip → 重启（KernelSU 的模块管理同样可用）
-   或：`su -c 'magisk --install-module /sdcard/orange2green-magisk-v1.3.0.zip'`
+   或：`su -c 'magisk --install-module /sdcard/orange2green-magisk-v1.4.0.zip'`
 3. 重启后确认：
 
 ```sh
@@ -63,6 +63,9 @@ module/orange2green/
 ```
 
 ## 构建
+
+> v1.4.0 起改用 [Ylarod/ddk-min](https://github.com/Ylarod/ddk) 镜像（与设备同款 clang：6.1 为 clang-r487747c / 17.0.2，`CONFIG_CFI_CLANG=y`、`CONFIG_LTO_NONE=y`，编译带 `-fsanitize=kcfi`），修复了 v1.3.0 因 NDK clang 14 不支持 kcfi 导致模块无 KCFI 元数据、insmod 时触发 CFI failure panic 的问题。
+
 
 `.github/workflows/build-kmi.yml` 用
 [feicong/android-kernel-build-action@v2](https://github.com/feicong/android-kernel-build-action)
