@@ -70,7 +70,7 @@ jobs:
           # an indirect-call check at each call site. clang 17 uses
           # `ldur w16, [xN, #-0x4]` + `brk #0x8228`; clang 18+ uses w16/w17
           # variants with other register numbers. Match all of them.
-          DIS="$CC_BIN/llvm-objdump" -d "$KO"
+          DIS=$("$CC_BIN/llvm-objdump" -d "$KO")
           BRK=$(printf '%s\n' "$DIS" | grep -cE 'brk[[:space:]]*#0x822[0-9a-fA-F]' || true)
           LDUR=$(printf '%s\n' "$DIS" | grep -cE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]' || true)
           echo "=== KCFI trap sites (brk #0x822x): $BRK"
