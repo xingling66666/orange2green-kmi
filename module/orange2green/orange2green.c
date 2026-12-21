@@ -1,22 +1,29 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * orange2green - capture reads at the VFS layer and rewrite "orange" to
- * "green" in the userspace buffer before the read() caller sees it.
+ * orange2green v3 - syscall-table read hook.
  *
- * The hook is a kretprobe on vfs_read(). The entry handler remembers the
- * caller's buffer; the return handler inspects the bytes the read produced
- * and, when the literal "orange" is present, shifts the buffer left to
- * replace it with "green" and updates the syscall return count accordingly.
+ * Instead of a kretprobe on the hot vfs_read() path (kretprobe handlers run
+ * with preemption disabled and are fragile on Android kernels), replace the
+ * sys_call_table[__NR_read] entry with our own wrapper:
+ *
+ *   ours(regs) -> orig___arm64_sys_read(regs) -> patch returned user buffer
+ *
+ * Runs in ordinary syscall context, so copy_from_user()/copy_to_user() and
+ * kmalloc(GFP_KERNEL) are all safe.
  */
 
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/kprobes.h>
-#include <linux/sched.h>
 #include <linux/slab.h>
+#include <linux/sched.h>
 #include <linux/string.h>
 #include <linux/uaccess.h>
+#include <linux/vmalloc.h>
+#include <linux/io.h>
+#include <asm/unistd.h>
+#include <asm/ptrace.h>
 
 #define REPLACE_FROM "orange"
 #define REPLACE_TO   "green"
@@ -24,82 +31,59 @@
 #define REPLACE_TO_LEN   5
 #define MAX_INSPECT      (64U << 10)
 
-/*
- * The Android device has thousands of vfs_read calls from every process.
- * Only touch reads from the target app (comm substring). Empty = all tasks.
- * Default matches "com.chunqiunativecheck" (comm is truncated to 15 chars:
- * "com.chunqiunati"). Override with: insmod ... target_comm=<substr>
- */
 static char *target_comm = "chunqiu";
 module_param(target_comm, charp, 0644);
 MODULE_PARM_DESC(target_comm, "Only rewrite reads from tasks whose comm contains this string");
 
-struct read_ctx {
-	char __user *buf;
-	size_t count;
-};
+typedef long (*syscall_fn_t)(const struct pt_regs *);
+typedef unsigned long (*kallsyms_lookup_name_fn_t)(const char *);
 
-static struct kretprobe orange2green_krp;
+static syscall_fn_t *sys_call_table_ptr;
+static syscall_fn_t orig_sys_read;
 
-/*
- * copy_from_user()/copy_to_user() call might_sleep(), which is not allowed
- * from a kretprobe handler (preempt disabled). Use the raw uaccess helpers
- * with pagefault_disable() instead -- this never sleeps and never faults.
- */
-static unsigned long orange2green_copy_from_user(void *to,
-						 const void __user *from,
-						 unsigned long n)
+static unsigned long kallsyms_lookup_name_addr;
+
+static unsigned long lookup_symbol(const char *name)
 {
-	unsigned long ret;
+	struct kprobe kp;
+	int ret;
 
-	pagefault_disable();
-	ret = raw_copy_from_user(to, from, n);
-	pagefault_enable();
-	return ret;
+	if (kallsyms_lookup_name_addr == 0) {
+		memset(&kp, 0, sizeof(kp));
+		kp.symbol_name = "kallsyms_lookup_name";
+		ret = register_kprobe(&kp);
+		if (ret < 0) {
+			pr_err("orange2green: kprobe(kallsyms_lookup_name) failed: %d\n", ret);
+			return 0;
+		}
+		kallsyms_lookup_name_addr = (unsigned long)kp.addr;
+		unregister_kprobe(&kp);
+	}
+	return ((kallsyms_lookup_name_fn_t)kallsyms_lookup_name_addr)(name);
 }
 
-static unsigned long orange2green_copy_to_user(void __user *to,
-					       const void *from,
-					       unsigned long n)
+static long orange2green_sys_read(const struct pt_regs *regs)
 {
-	unsigned long ret;
-
-	pagefault_disable();
-	ret = raw_copy_to_user(to, from, n);
-	pagefault_enable();
-	return ret;
-}
-
-static int orange2green_entry(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct read_ctx *ctx = (struct read_ctx *)ri->data;
-
-	/* arm64: x0=file, x1=buf, x2=count, x3=pos */
-	ctx->buf = (char __user *)regs->regs[1];
-	ctx->count = (size_t)regs->regs[2];
-	return 0;
-}
-
-static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
-{
-	struct read_ctx *ctx = (struct read_ctx *)ri->data;
-	long ret = (long)regs->regs[0];
+	unsigned long buf = regs->regs[1];
+	long ret = orig_sys_read(regs);
 	char *kbuf;
 	size_t i, out;
 	bool changed = false;
 
-	if (ret <= 0 || (size_t)ret > MAX_INSPECT || ctx->buf == NULL)
-		return 0;
+	if (ret <= 0 || (size_t)ret > MAX_INSPECT || buf == 0)
+		return ret;
 	if (!current->mm)
-		return 0;
+		return ret;
 	if (target_comm[0] != '\0' && strstr(current->comm, target_comm) == NULL)
-		return 0;
+		return ret;
 
-	kbuf = kmalloc((size_t)ret, GFP_ATOMIC);
+	kbuf = kmalloc((size_t)ret, GFP_KERNEL);
 	if (!kbuf)
-		return 0;
-	if (orange2green_copy_from_user(kbuf, ctx->buf, (size_t)ret))
-		goto out;
+		return ret;
+	if (copy_from_user(kbuf, (void __user *)buf, (size_t)ret)) {
+		kfree(kbuf);
+		return ret;
+	}
 
 	out = 0;
 	for (i = 0; i < (size_t)ret; ) {
@@ -114,44 +98,57 @@ static int orange2green_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
 		}
 	}
 
-	if (changed && orange2green_copy_to_user(ctx->buf, kbuf, out) == 0)
-		regs->regs[0] = (unsigned long)out;
+	if (changed && copy_to_user((void __user *)buf, kbuf, out) == 0)
+		ret = (long)out;
 
-out:
 	kfree(kbuf);
-	return 0;
+	return ret;
 }
+
+static syscall_fn_t *syscall_slot_alias;
 
 static int __init orange2green_init(void)
 {
-	int ret;
+	unsigned long slot_addr;
+	struct page *page;
+	void *alias;
 
-	memset(&orange2green_krp, 0, sizeof(orange2green_krp));
-	orange2green_krp.kp.symbol_name = "vfs_read";
-	orange2green_krp.entry_handler = orange2green_entry;
-	orange2green_krp.handler = orange2green_ret;
-	orange2green_krp.data_size = sizeof(struct read_ctx);
-	orange2green_krp.maxactive = 128;
-
-	ret = register_kretprobe(&orange2green_krp);
-	if (ret < 0) {
-		pr_err("orange2green: register_kretprobe(vfs_read) failed: %d\n", ret);
-		return ret;
+	sys_call_table_ptr = (syscall_fn_t *)lookup_symbol("sys_call_table");
+	if (!sys_call_table_ptr) {
+		pr_err("orange2green: sys_call_table not found\n");
+		return -ENOENT;
 	}
-	pr_info("orange2green: kretprobe on vfs_read installed (maxactive=%d)\n",
-		orange2green_krp.maxactive);
+
+	slot_addr = (unsigned long)&sys_call_table_ptr[__NR_read];
+	page = virt_to_page(__va(virt_to_phys((void *)slot_addr)));
+	alias = vmap(&page, 1, VM_MAP, PAGE_KERNEL);
+	if (!alias) {
+		pr_err("orange2green: vmap of sys_call_table page failed\n");
+		return -ENOMEM;
+	}
+	syscall_slot_alias = (syscall_fn_t *)((char *)alias + (slot_addr & ~PAGE_MASK));
+	orig_sys_read = *syscall_slot_alias;
+	*syscall_slot_alias = orange2green_sys_read;
+
+	pr_info("orange2green: sys_call_table[__NR_read] hooked (%px -> %px)\n",
+		(void *)orig_sys_read, (void *)orange2green_sys_read);
 	return 0;
 }
 
 static void __exit orange2green_exit(void)
 {
-	unregister_kretprobe(&orange2green_krp);
-	pr_info("orange2green: kretprobe removed\n");
+	if (syscall_slot_alias) {
+		if (*syscall_slot_alias == orange2green_sys_read)
+			*syscall_slot_alias = orig_sys_read;
+		vunmap((void *)((unsigned long)syscall_slot_alias & PAGE_MASK));
+		syscall_slot_alias = NULL;
+	}
+	pr_info("orange2green: sys_call_table[__NR_read] restored\n");
 }
 
 module_init(orange2green_init);
 module_exit(orange2green_exit);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Intercept reads and replace orange with green");
+MODULE_DESCRIPTION("Intercept read syscall return buffer and replace orange with green");
 MODULE_AUTHOR("dsh");
