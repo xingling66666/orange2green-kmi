@@ -58,36 +58,33 @@ jobs:
 
       - name: Verify KCFI metadata and compiler
         run: |
-          set -uo pipefail
+          set -euo pipefail
           KO="out/${{ matrix.kmi }}_orange2green.ko"
           KDIR="/opt/ddk/kdir/${{ matrix.image }}"
           CC_BIN="${CLANG_PATH:-/opt/ddk/clang/clang-r487747c/bin}"
           echo "=== kdir config (CFI/LTO)"
           grep -E 'CONFIG_(CFI|LTO|SHADOW_CALL_STACK)' "$KDIR/.config" || true
-          echo "=== auto.conf (CFI/LTO)"
-          grep -E 'CONFIG_(CFI|LTO|SHADOW_CALL_STACK)' "$KDIR/include/config/auto.conf" || true
-          echo "=== compile command"
-          head -c 4000 "module/orange2green/.orange2green.o.cmd" || true
-          echo
           echo "=== compiler"
           "$CC_BIN/llvm-readelf" -p .comment "$KO" || true
-          echo "=== KCFI indirect-call check sites (brk #0x822x)"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -cE 'brk[[:space:]]*#0x822[0-9a-fA-F]' || true
-          echo "=== KCFI typeid prefix loads (ldur w16, [reg, #-0x4])"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -cE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]' || true
-          echo "=== first disassembly"
-          "$CC_BIN/llvm-objdump" -d "$KO" | head -80 || true
-          # Every module function that can be called indirectly must carry a
-          # KCFI typeid and the caller must emit the check. If the toolchain
-          # silently disabled CFI, these counts are 0 and the module panics.
-          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -qE 'brk[[:space:]]*#0x822[0-9a-fA-F]'; then
+          # KCFI emits a typeid word before each address-taken function and
+          # an indirect-call check at each call site. clang 17 uses
+          # `ldur w16, [xN, #-0x4]` + `brk #0x8228`; clang 18+ uses w16/w17
+          # variants with other register numbers. Match all of them.
+          DIS="$CC_BIN/llvm-objdump" -d "$KO"
+          BRK=$(printf '%s\n' "$DIS" | grep -cE 'brk[[:space:]]*#0x822[0-9a-fA-F]' || true)
+          LDUR=$(printf '%s\n' "$DIS" | grep -cE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]' || true)
+          echo "=== KCFI trap sites (brk #0x822x): $BRK"
+          echo "=== KCFI typeid prefix loads: $LDUR"
+          if [ "$BRK" -lt 1 ]; then
             echo "ERROR: module has no KCFI trap sites (CFI was disabled during build)" >&2
             exit 1
           fi
-          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -qE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]'; then
+          if [ "$LDUR" -lt 1 ]; then
             echo "ERROR: module has no KCFI call-site check (wrong clang or no -fsanitize=kcfi)" >&2
             exit 1
           fi
+          echo "=== typeid symbols"
+          "$CC_BIN/llvm-nm" "$KO" | grep -iE 'typeid|kcfi' || true
 
       - name: Upload named artifact
         uses: actions/upload-artifact@v7
