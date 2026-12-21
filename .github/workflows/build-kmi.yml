@@ -79,7 +79,7 @@ jobs:
           # not KCFI, so the inline brk/ldur pattern does not exist there.
           # 6.1+ GKI (the phone in question) uses -fsanitize=kcfi.
           case "${{ matrix.kmi }}" in
-            5.15*)
+            *5.15)
               echo "NOTE: 5.15 uses LTO CFI, skipping KCFI pattern check"
               ;;
             *)
