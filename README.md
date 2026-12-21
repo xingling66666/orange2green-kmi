@@ -2,13 +2,13 @@
 
 把 Android `verified_boot_state: orange` 改成 `green` 的内核模块（LKM）+ Magisk / KernelSU 模块。
 
-`orange2green` 用 `kretprobe` 挂到内核的 `vfs_read`：`read(2)` 返回前检查用户缓冲区，遇到字面量 `orange` 就地改成 `green`（6 字节 → 5 字节，并同步修正返回值）。只改这一次 `read()` 返回的数据，不改磁盘上的文件，也不改文件内容。
+`orange2green` 替换内核 `sys_call_table[__NR_read]` 的入口：先调用原来的 `__arm64_sys_read`，再检查它写进用户缓冲区的数据，遇到字面量 `orange` 就地改成 `green`（6 字节 → 5 字节，并同步修正返回值）。只改这一次 `read()` 返回的数据，不改磁盘上的文件，也不改文件内容。
 
 ## 特性
 
-- 从内核 VFS 层拦截读取（`vfs_read` kretprobe），不依赖 Java 层 hook
+- 从内核 syscall 层拦截 read 的返回（替换 `sys_call_table[__NR_read]`，在普通 syscall 上下文运行），不依赖 Java 层 hook
 - 只作用于目标进程：`target_comm` 默认 `chunqiu`（匹配 `com.chunqiunativecheck` 的 comm），其它进程的 read 直接跳过
-- kretprobe handler 里用 `pagefault_disable() + raw_copy_from_user/raw_copy_to_user`，不睡眠、不缺页
+- 改完入口后 `copy_from_user`/`copy_to_user`/`kmalloc(GFP_KERNEL)` 都在普通进程上下文，不会像 kretprobe 原子上下文那样 oops
 - 多 KMI：GitHub Actions 一次构建 8 个 GKI KMI 的 `.ko`
 - 附带 Magisk / KernelSU 模块：开机自动按 `uname -r` 选 KMI 并 `insmod`
 
@@ -76,6 +76,6 @@ module/orange2green/
 
 ## 限制
 
-- 只拦截走 `vfs_read` 的读取（`read(2)` / `pread(2)`）；`mmap` 或走 `splice/sendfile` 的读取不经过这里
+- 只拦 `read(2)` 这个 syscall 的返回；`pread64`/`readv`/`mmap` 不走这个入口
 - `target_comm` 要能匹配到做检查的进程的 comm（Android 上 comm 最多 15 字符，`com.chunqiunativecheck` 截成 `com.chunqiunati`，含 `chunqiu`）
 - 仅用于学习研究和自己设备的测试
