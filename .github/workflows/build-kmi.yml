@@ -75,14 +75,24 @@ jobs:
           LDUR=$(printf '%s\n' "$DIS" | grep -cE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]' || true)
           echo "=== KCFI trap sites (brk #0x822x): $BRK"
           echo "=== KCFI typeid prefix loads: $LDUR"
-          if [ "$BRK" -lt 1 ]; then
-            echo "ERROR: module has no KCFI trap sites (CFI was disabled during build)" >&2
-            exit 1
-          fi
-          if [ "$LDUR" -lt 1 ]; then
-            echo "ERROR: module has no KCFI call-site check (wrong clang or no -fsanitize=kcfi)" >&2
-            exit 1
-          fi
+          # 5.15 GKI uses LTO-based CFI (CONFIG_LTO_CLANG_FULL + CFI_CLANG),
+          # not KCFI, so the inline brk/ldur pattern does not exist there.
+          # 6.1+ GKI (the phone in question) uses -fsanitize=kcfi.
+          case "${{ matrix.kmi }}" in
+            5.15*)
+              echo "NOTE: 5.15 uses LTO CFI, skipping KCFI pattern check"
+              ;;
+            *)
+              if [ "$BRK" -lt 1 ]; then
+                echo "ERROR: module has no KCFI trap sites (CFI was disabled during build)" >&2
+                exit 1
+              fi
+              if [ "$LDUR" -lt 1 ]; then
+                echo "ERROR: module has no KCFI call-site check (wrong clang or no -fsanitize=kcfi)" >&2
+                exit 1
+              fi
+              ;;
+          esac
           echo "=== typeid symbols"
           "$CC_BIN/llvm-nm" "$KO" | grep -iE 'typeid|kcfi' || true
 
