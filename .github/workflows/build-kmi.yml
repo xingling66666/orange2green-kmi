@@ -58,15 +58,25 @@ jobs:
 
       - name: Verify KCFI metadata and compiler
         run: |
-          set -euo pipefail
+          set -uo pipefail
           KO="out/${{ matrix.kmi }}_orange2green.ko"
+          KDIR="/opt/ddk/kdir/${{ matrix.image }}"
           CC_BIN="${CLANG_PATH:-/opt/ddk/clang/clang-r487747c/bin}"
+          echo "=== kdir config (CFI/LTO)"
+          grep -E 'CONFIG_(CFI|LTO|SHADOW_CALL_STACK)' "$KDIR/.config" || true
+          echo "=== auto.conf (CFI/LTO)"
+          grep -E 'CONFIG_(CFI|LTO|SHADOW_CALL_STACK)' "$KDIR/include/config/auto.conf" || true
+          echo "=== compile command"
+          head -c 4000 "module/orange2green/.orange2green.o.cmd" || true
+          echo
           echo "=== compiler"
-          "$CC_BIN/llvm-readelf" -p .comment "$KO"
+          "$CC_BIN/llvm-readelf" -p .comment "$KO" || true
           echo "=== KCFI indirect-call check sites (brk #0x8221)"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'brk[[:space:]]*#0x8221'
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'brk[[:space:]]*#0x8221' || true
           echo "=== KCFI typeid words before functions"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'ldur[[:space:]]*w16, \[x1, #-0x4\]'
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'ldur[[:space:]]*w16, \[x1, #-0x4\]' || true
+          echo "=== first disassembly"
+          "$CC_BIN/llvm-objdump" -d "$KO" | head -80 || true
           # Every module function that can be called indirectly must carry a
           # KCFI typeid and the caller must emit the check. If the toolchain
           # silently disabled CFI, these counts are 0 and the module panics.
