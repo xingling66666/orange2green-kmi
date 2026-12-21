@@ -14,9 +14,9 @@
 
 ## 安装（Magisk / KernelSU）
 
-1. 到 [Releases](https://github.com/xingling66666/orange2green-kmi/releases/latest) 下载 `orange2green-magisk-v1.2.0.zip`
+1. 到 [Releases](https://github.com/xingling66666/orange2green-kmi/releases/latest) 下载 `orange2green-magisk-v1.3.0.zip`
 2. Magisk app → 模块 → 从本地安装 → 选这个 zip → 重启（KernelSU 的模块管理同样可用）
-   或：`su -c 'magisk --install-module /sdcard/orange2green-magisk-v1.2.0.zip'`
+   或：`su -c 'magisk --install-module /sdcard/orange2green-magisk-v1.3.0.zip'`
 3. 重启后确认：
 
 ```sh
