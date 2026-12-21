@@ -71,20 +71,20 @@ jobs:
           echo
           echo "=== compiler"
           "$CC_BIN/llvm-readelf" -p .comment "$KO" || true
-          echo "=== KCFI indirect-call check sites (brk #0x8221)"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'brk[[:space:]]*#0x8221' || true
-          echo "=== KCFI typeid words before functions"
-          "$CC_BIN/llvm-objdump" -d "$KO" | grep -c 'ldur[[:space:]]*w16, \[x1, #-0x4\]' || true
+          echo "=== KCFI indirect-call check sites (brk #0x822x)"
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -cE 'brk[[:space:]]*#0x822[0-9a-fA-F]' || true
+          echo "=== KCFI typeid prefix loads (ldur w16, [reg, #-0x4])"
+          "$CC_BIN/llvm-objdump" -d "$KO" | grep -cE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]' || true
           echo "=== first disassembly"
           "$CC_BIN/llvm-objdump" -d "$KO" | head -80 || true
           # Every module function that can be called indirectly must carry a
           # KCFI typeid and the caller must emit the check. If the toolchain
           # silently disabled CFI, these counts are 0 and the module panics.
-          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -q 'brk[[:space:]]*#0x8221'; then
-            echo "ERROR: module has no KCFI checks (CFI was disabled during build)" >&2
+          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -qE 'brk[[:space:]]*#0x822[0-9a-fA-F]'; then
+            echo "ERROR: module has no KCFI trap sites (CFI was disabled during build)" >&2
             exit 1
           fi
-          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -q 'ldur[[:space:]]*w16, \[x1, #-0x4\]'; then
+          if ! "$CC_BIN/llvm-objdump" -d "$KO" | grep -qE 'ldur[[:space:]]*w16, \[[a-z0-9]+, #-0x4\]'; then
             echo "ERROR: module has no KCFI call-site check (wrong clang or no -fsanitize=kcfi)" >&2
             exit 1
           fi
